@@ -1,0 +1,203 @@
+import { ScrollView, Text, View, TouchableOpacity, Alert } from "react-native";
+import { ScreenContainer } from "@/components/screen-container";
+import { useWorkout, workoutData } from "@/lib/workout-context";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { useColors } from "@/hooks/use-colors";
+import { useEffect, useState } from "react";
+import { WorkoutDay } from "@/lib/types";
+
+export default function WorkoutSessionScreen() {
+  const { state, updateLastCompletedDay, saveSession } = useWorkout();
+  const { dayName } = useLocalSearchParams<{ dayName: string }>();
+  const router = useRouter();
+  const colors = useColors();
+  const [currentDay, setCurrentDay] = useState<WorkoutDay | null>(null);
+  const [completedExercises, setCompletedExercises] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    const program = workoutData.programs.find((p) => p.id === state.activeProgram);
+    if (program) {
+      const day = program.days.find((d) => d.name === dayName);
+      setCurrentDay(day || null);
+    }
+  }, [state.activeProgram, dayName]);
+
+  const handleExercisePress = (exerciseName: string) => {
+    router.push({ pathname: "/exercise-detail", params: { dayName, exerciseName } });
+  };
+
+  const toggleCompleted = (exerciseName: string) => {
+    setCompletedExercises((prev) => {
+      const next = new Set(prev);
+      if (next.has(exerciseName)) next.delete(exerciseName);
+      else next.add(exerciseName);
+      return next;
+    });
+  };
+
+  const handleCompleteWorkout = () => {
+    Alert.alert("Complete Workout", "Mark this workout as done?", [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Complete ✓",
+        onPress: async () => {
+          if (dayName) {
+            await updateLastCompletedDay(dayName);
+            await saveSession({
+              id: Date.now().toString(),
+              programId: state.activeProgram,
+              dayName,
+              date: new Date().toISOString(),
+              exercises: [],
+              completed: true,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            });
+          }
+          router.back();
+        },
+      },
+    ]);
+  };
+
+  if (!currentDay) {
+    return (
+      <ScreenContainer className="items-center justify-center">
+        <Text className="text-lg text-muted">Workout not found</Text>
+      </ScreenContainer>
+    );
+  }
+
+  // Group exercises: standalone + superset groups
+  const groups: { type: "single" | "superset"; supersetId?: string; exercises: any[] }[] = [];
+  const seen = new Set<string>();
+
+  for (const ex of currentDay.exercises) {
+    if (seen.has(ex.name)) continue;
+    if (ex.superset) {
+      if (!seen.has(`superset-${ex.superset}`)) {
+        seen.add(`superset-${ex.superset}`);
+        const supersetExercises = currentDay.exercises.filter((e) => e.superset === ex.superset);
+        supersetExercises.forEach((e) => seen.add(e.name));
+        groups.push({ type: "superset", supersetId: ex.superset, exercises: supersetExercises });
+      }
+    } else {
+      seen.add(ex.name);
+      groups.push({ type: "single", exercises: [ex] });
+    }
+  }
+
+  const allDone = currentDay.exercises.every((e) => completedExercises.has(e.name));
+
+  return (
+    <ScreenContainer className="p-4">
+      <ScrollView contentContainerStyle={{ flexGrow: 1, paddingBottom: 32 }}>
+        <View className="gap-5">
+          {/* Header */}
+          <View className="gap-2 pt-1">
+            <TouchableOpacity onPress={() => router.back()}>
+              <Text style={{ color: colors.primary, fontSize: 16, fontWeight: "600" }}>← Back</Text>
+            </TouchableOpacity>
+            <Text className="text-4xl font-bold text-foreground mt-2">{currentDay.name}</Text>
+            <Text className="text-base text-muted">{new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}</Text>
+          </View>
+
+          {/* Exercise Groups */}
+          {groups.map((group, gi) => {
+            if (group.type === "single") {
+              const ex = group.exercises[0];
+              const done = completedExercises.has(ex.name);
+              return (
+                <TouchableOpacity
+                  key={gi}
+                  onPress={() => handleExercisePress(ex.name)}
+                  onLongPress={() => toggleCompleted(ex.name)}
+                  style={{
+                    backgroundColor: done ? colors.success + "22" : colors.surface,
+                    borderColor: done ? colors.success : colors.border,
+                    borderWidth: 1,
+                    borderRadius: 14,
+                    padding: 16,
+                  }}
+                  activeOpacity={0.7}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontSize: 16, fontWeight: "700", color: colors.foreground }}>{ex.name}</Text>
+                      <Text style={{ fontSize: 13, color: colors.muted, marginTop: 3 }}>
+                        {ex.sets.length} sets × {ex.sets[0]?.targetReps}
+                      </Text>
+                    </View>
+                    <View style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: done ? colors.success : colors.primary, alignItems: "center", justifyContent: "center" }}>
+                      <Text style={{ color: colors.background, fontWeight: "800", fontSize: 14 }}>{done ? "✓" : "→"}</Text>
+                    </View>
+                  </View>
+                </TouchableOpacity>
+              );
+            }
+
+            // Superset group
+            return (
+              <View key={gi} style={{ borderRadius: 14, borderWidth: 2, borderColor: colors.primary + "55", overflow: "hidden" }}>
+                <View style={{ backgroundColor: colors.primary + "18", paddingHorizontal: 16, paddingVertical: 8, flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  <View style={{ backgroundColor: colors.primary, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3 }}>
+                    <Text style={{ color: colors.background, fontSize: 11, fontWeight: "800" }}>SUPERSET {group.supersetId}</Text>
+                  </View>
+                  <Text style={{ color: colors.muted, fontSize: 12 }}>Do these back-to-back</Text>
+                </View>
+                {group.exercises.map((ex, ei) => {
+                  const done = completedExercises.has(ex.name);
+                  return (
+                    <TouchableOpacity
+                      key={ei}
+                      onPress={() => handleExercisePress(ex.name)}
+                      onLongPress={() => toggleCompleted(ex.name)}
+                      style={{
+                        backgroundColor: done ? colors.success + "18" : colors.surface,
+                        borderTopWidth: ei > 0 ? 1 : 0,
+                        borderColor: colors.border,
+                        padding: 16,
+                      }}
+                      activeOpacity={0.7}
+                    >
+                      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                        <View style={{ flex: 1 }}>
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 2 }}>
+                            <Text style={{ fontSize: 11, fontWeight: "700", color: colors.primary }}>{ex.supersetLabel}</Text>
+                            <Text style={{ fontSize: 15, fontWeight: "700", color: colors.foreground, flex: 1 }}>{ex.name}</Text>
+                          </View>
+                          <Text style={{ fontSize: 13, color: colors.muted }}>
+                            {ex.sets.length} sets × {ex.sets[0]?.targetReps}
+                          </Text>
+                        </View>
+                        <View style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: done ? colors.success : colors.primary, alignItems: "center", justifyContent: "center" }}>
+                          <Text style={{ color: colors.background, fontWeight: "800", fontSize: 12 }}>{done ? "✓" : "→"}</Text>
+                        </View>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            );
+          })}
+
+          {/* Long press hint */}
+          <Text style={{ textAlign: "center", fontSize: 12, color: colors.muted, opacity: 0.7 }}>
+            Long press an exercise to mark it done
+          </Text>
+
+          {/* Complete Button */}
+          <TouchableOpacity
+            onPress={handleCompleteWorkout}
+            style={{ backgroundColor: colors.success, borderRadius: 14, padding: 18, alignItems: "center", marginTop: 8 }}
+            activeOpacity={0.85}
+          >
+            <Text style={{ color: colors.background, fontSize: 17, fontWeight: "800" }}>
+              Complete Workout ✓
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </ScrollView>
+    </ScreenContainer>
+  );
+}
